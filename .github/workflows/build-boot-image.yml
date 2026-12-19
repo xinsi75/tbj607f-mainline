@@ -136,14 +136,17 @@ jobs:
         run: |
           set -euo pipefail
           K="${K}"
-          echo "=== apply 0001-0018 except new-file placeholders ==="
+          echo "=== apply 0001-0018 (skip 0099 reference patch and new-file placeholders) ==="
           for p in kernel/patches/00*.diff; do
             b=$(basename "$p")
             case "$b" in
-              0099-*|0004-*|0010-*|0013-*)
-                echo "SKIP $b (reference / placeholder, no unified diff content)";;
-              *) echo "APPLY $b"; patch -p1 --batch --forward -d "$K" < "$p";;
+              0099-*) echo "SKIP $b (reference patch, needs manual rebase)"; continue;;
             esac
+            if ! grep -q '^@@' "$p"; then
+              echo "SKIP $b (new-file placeholder, no unified diff content)"
+              continue
+            fi
+            echo "APPLY $b"; patch -p1 --batch --forward -d "$K" < "$p"
           done
           echo "=== install the three self-written drivers ==="
           cp kernel/drivers/input/touchscreen/himax-hx83102e-spi.c   "$K/drivers/input/touchscreen/"
