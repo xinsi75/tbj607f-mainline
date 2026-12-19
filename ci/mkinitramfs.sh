@@ -21,6 +21,9 @@ tar -xjf "$TARBALL" -C "$CACHE"
 make -C "$BB" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
 # Kernel's scripts/config works on any Kconfig-style .config (busybox uses the same one).
 "$K/scripts/config" --file "$BB/.config" --enable CONFIG_STATIC
+# busybox 1.36.1 networking/tc.c references TCA_CBQ_* constants removed from
+# modern linux-libc-dev headers; we do not need the tc applet in the initramfs.
+"$K/scripts/config" --file "$BB/.config" --disable CONFIG_TC
 for s in CONFIG_BLKID CONFIG_SWITCH_ROOT CONFIG_GETTY CONFIG_MOUNT CONFIG_ASH; do
     "$K/scripts/config" --file "$BB/.config" --enable "$s" >/dev/null 2>&1 || true
 done
