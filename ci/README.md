@@ -35,9 +35,9 @@
 - `docs/BUILD.md` 的命令与实际脚本有两处不一致：
   `mk_hybrid_dts.py` 收 `--symbols`（不是 `--dtbo`），`pack_boot_v2.py` 收 `--fdt`（不是 `--dtb`）。
   工作流按脚本实际参数调用，并先跑 `dtbo_symbols.py`。
-- `kernel/patches/0004`、`0010`、`0013` 只有一行 "new file ..." 占位，没有 unified diff 内容；
-  0004/0013 的源码在 `kernel/drivers/`；`qcom_smb5.c` 未随仓库分发，故
-  `CONFIG_CHARGER_QCOM_SMB5` 仅在源码存在时启用。
+- `kernel/patches/0004`、`0010`、`0013`、`0018` 只有一行 "new file ..." 占位，没有 unified diff 内容；
+  工作流按"是否含 `@@` hunk"自动跳过。0004/0013/0018 的源码在 `kernel/drivers/`；
+  `qcom_smb5.c` 未随仓库分发，故 `CONFIG_CHARGER_QCOM_SMB5` 仅在源码存在时启用。
 - 参考补丁 `0099-venus-venc-reference.diff` 需手工 rebase，CI 不应用。
 
 ## 上机（由人决定，CI 绝不执行）
