@@ -18,6 +18,9 @@ CONFIG_QCOM_OCMEM=n
 CONFIG_QCOM_LLCC=n
 
 # --- the three self-written drivers (sources in kernel/drivers/) ---
+# Force their tristate dependencies to =y, otherwise olddefconfig caps them at =m.
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
+CONFIG_REGULATOR=y
 CONFIG_TOUCHSCREEN_HIMAX_HX83102E=y
 CONFIG_BACKLIGHT_SGM_BL=y
 CONFIG_REGULATOR_QPNP_LCDB=y
