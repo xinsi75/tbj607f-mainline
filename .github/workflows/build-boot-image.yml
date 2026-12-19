@@ -101,15 +101,19 @@ jobs:
           fi
           echo "draft release id=$rel (tag=$STOCK_TAG)"
           assets=$(curl -fsSL "${hdr[@]}" "${api}/releases/${rel}/assets")
+          dlhdr=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/octet-stream")
           for name in boot_a.img dtbo_a.img SHA256SUMS; do
             aid=$(echo "$assets" | jq -r --arg n "$name" '.[] | select(.name==$n) | .id' | head -1)
             if [ -z "$aid" ]; then
               echo "::error::Missing asset $name in draft release"
               exit 1
             fi
-            curl -fsSL "${hdr[@]}" -H "Accept: application/octet-stream" \
-                 "${api}/releases/assets/${aid}" -o "stock/${name}"
-            echo "downloaded $name ($(stat -c%s "stock/${name}") bytes)"
+            curl -fsSL "${dlhdr[@]}" "${api}/releases/assets/${aid}" -o "stock/${name}"
+            sz=$(stat -c%s "stock/${name}")
+            echo "downloaded $name ($sz bytes)"
+            case "$name" in
+              *.img) [ "$sz" -gt 1000000 ] || { echo "::error::$name too small; got asset metadata instead of binary"; exit 1; };;
+            esac
           done
           (cd stock && sha256sum -c SHA256SUMS)
 
