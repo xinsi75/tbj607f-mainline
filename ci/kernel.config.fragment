@@ -11,6 +11,12 @@ CONFIG_FRAMEBUFFER_CONSOLE=y
 CONFIG_FB=y
 CONFIG_FB_SIMPLE=y
 
+# DRM_MSM is `depends on QCOM_OCMEM || QCOM_OCMEM=n` (and same for QCOM_LLCC).
+# arm64 defconfig has both as =m, which caps DRM_MSM at =m. Force them off so
+# the MSM/DSI display path can be built into Image (=y) instead of a module.
+CONFIG_QCOM_OCMEM=n
+CONFIG_QCOM_LLCC=n
+
 # --- the three self-written drivers (sources in kernel/drivers/) ---
 CONFIG_TOUCHSCREEN_HIMAX_HX83102E=y
 CONFIG_BACKLIGHT_SGM_BL=y
