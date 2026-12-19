@@ -1,0 +1,286 @@
+name: Build TB-J607F mainline boot.img
+
+# Compile the flashable boot.img entirely on GitHub-hosted runners.
+# Device-specific inputs (stock boot_a.img / dtbo_a.img) are read-only dumps
+# stored as assets of a DRAFT release in this fork (not in git history, not public).
+# This workflow NEVER touches the device. Flashing is a separate, human decision.
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: 'Upstream Linux version (cdn.kernel.org /pub/linux/kernel/v7.x)'
+        required: true
+        default: '7.3.9'
+        type: string
+      stock_release_tag:
+        description: 'Draft release tag holding boot_a.img / dtbo_a.img / SHA256SUMS'
+        required: true
+        default: 'device-stock-backup'
+        type: string
+      append_cmdline:
+        description: 'Extra kernel cmdline appended to the stock cmdline'
+        required: true
+        default: 'loglevel=8 init=/init'
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-boot-image.yml'
+      - 'ci/**'
+      - 'kernel/**'
+      - 'tools/**'
+
+permissions:
+  contents: write   # needed to read assets of a DRAFT release
+
+concurrency:
+  group: build-boot-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  KERNEL_VERSION: ${{ inputs.kernel_version || '7.3.9' }}
+  STOCK_TAG: ${{ inputs.stock_release_tag || 'device-stock-backup' }}
+  APPEND_CMDLINE: ${{ inputs.append_cmdline || 'loglevel=8 init=/init' }}
+  BUSYBOX_VERSION: '1.36.1'
+
+jobs:
+  build:
+    name: kernel + hybrid DTB + initramfs + boot.img
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            build-essential gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            bc bison flex libssl-dev libelf-dev libncurses-dev \
+            device-tree-compiler cpio gzip xz-utils bzip2 \
+            patch curl jq python3 perl file
+          echo "=== toolchain ==="
+          aarch64-linux-gnu-gcc --version | head -1
+          dtc --version
+          python3 --version
+          df -h / /home/runner
+
+      - name: Cache upstream tarballs
+        uses: actions/cache@v4
+        with:
+          path: .cache/tbj607f
+          key: tbj607f-src-${{ env.KERNEL_VERSION }}-${{ env.BUSYBOX_VERSION }}-v1
+
+      - name: Fetch device stock inputs from draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p stock .cache/tbj607f
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          hdr=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json"
+               -H "X-GitHub-Api-Version: 2022-11-28")
+          rel=$(curl -fsSL "${hdr[@]}" "${api}/releases?per_page=100" \
+                | jq -r --arg t "$STOCK_TAG" '[.[] | select(.tag_name==$t)][0].id // empty')
+          if [ -z "$rel" ]; then
+            echo "::error::Draft release tag '$STOCK_TAG' not found. Upload boot_a.img / dtbo_a.img / SHA256SUMS as assets of a draft release first."
+            exit 1
+          fi
+          echo "draft release id=$rel (tag=$STOCK_TAG)"
+          assets=$(curl -fsSL "${hdr[@]}" "${api}/releases/${rel}/assets")
+          for name in boot_a.img dtbo_a.img SHA256SUMS; do
+            aid=$(echo "$assets" | jq -r --arg n "$name" '.[] | select(.name==$n) | .id' | head -1)
+            if [ -z "$aid" ]; then
+              echo "::error::Missing asset $name in draft release"
+              exit 1
+            fi
+            curl -fsSL "${hdr[@]}" -H "Accept: application/octet-stream" \
+                 "${api}/releases/assets/${aid}" -o "stock/${name}"
+            echo "downloaded $name ($(stat -c%s "stock/${name}") bytes)"
+          done
+          (cd stock && sha256sum -c SHA256SUMS)
+
+      - name: Download and extract upstream Linux
+        run: |
+          set -euo pipefail
+          T=.cache/tbj607f/linux-${KERNEL_VERSION}.tar.xz
+          if [ ! -s "$T" ]; then
+            curl -fL --retry 3 --retry-delay 5 \
+              -o "$T" "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${KERNEL_VERSION}.tar.xz"
+          fi
+          echo "kernel tarball: $(stat -c%s "$T") bytes  sha256=$(sha256sum "$T" | cut -d' ' -f1)"
+          rm -rf .cache/tbj607f/linux-${KERNEL_VERSION}
+          tar -xJf "$T" -C .cache/tbj607f
+          K=.cache/tbj607f/linux-${KERNEL_VERSION}
+          echo "K=$K" >> "$GITHUB_ENV"
+          echo "extracted $(find "$K" -type f | wc -l) files"
+
+      - name: Apply patches and install new drivers
+        run: |
+          set -euo pipefail
+          K="${K}"
+          echo "=== apply 0001-0018 except new-file placeholders ==="
+          for p in kernel/patches/00*.diff; do
+            b=$(basename "$p")
+            case "$b" in
+              0099-*|0004-*|0010-*|0013-*)
+                echo "SKIP $b (reference / placeholder, no unified diff content)";;
+              *) echo "APPLY $b"; patch -p1 --batch --forward -d "$K" < "$p";;
+            esac
+          done
+          echo "=== install the three self-written drivers ==="
+          cp kernel/drivers/input/touchscreen/himax-hx83102e-spi.c   "$K/drivers/input/touchscreen/"
+          cp kernel/drivers/video/backlight/sgm_bl.c                    "$K/drivers/video/backlight/"
+          cp kernel/drivers/regulator/qpnp-lcdb-regulator.c             "$K/drivers/regulator/"
+          echo "=== verify Kconfig/Makefile wiring ==="
+          grep -n "HIMAX_HX83102E" "$K/drivers/input/touchscreen/Kconfig" "$K/drivers/input/touchscreen/Makefile"
+          grep -n "SGM_BL"          "$K/drivers/video/backlight/Kconfig"   "$K/drivers/video/backlight/Makefile"
+          grep -n "QPNP_LCDB"       "$K/drivers/regulator/Kconfig"        "$K/drivers/regulator/Makefile"
+
+      - name: Configure kernel
+        run: |
+          set -euo pipefail
+          K="${K}"
+          export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+          make -C "$K" defconfig
+          while IFS= read -r line; do
+            case "$line" in ''|\#*) continue;; esac
+            sym=${line%%=*}; val=${line#*=}
+            case "$val" in
+              y)   "$K/scripts/config" --file "$K/.config" --enable  "$sym";;
+              n)   "$K/scripts/config" --file "$K/.config" --disable "$sym";;
+              *)   "$K/scripts/config" --file "$K/.config" --set-str "$sym" "$val";;
+            esac
+          done < ci/kernel.config.fragment
+          # CHARGER_QCOM_SMB5 is wired by patch 0008/0009 but its source is not
+          # shipped in the upstream repo; only enable it when the source exists.
+          if [ -f "$K/drivers/power/supply/qcom_smb5.c" ]; then
+            "$K/scripts/config" --file "$K/.config" --enable CONFIG_CHARGER_QCOM_SMB5
+            echo "CONFIG_CHARGER_QCOM_SMB5 enabled (driver source present)"
+          else
+            "$K/scripts/config" --file "$K/.config" --disable CONFIG_CHARGER_QCOM_SMB5
+            echo "CONFIG_CHARGER_QCOM_SMB5 disabled (driver source absent)"
+          fi
+          make -C "$K" olddefconfig
+          echo "=== mandatory symbols ==="
+          for s in CONFIG_DRM CONFIG_DRM_SIMPLEDRM CONFIG_DRM_MSM \
+                   CONFIG_FRAMEBUFFER_CONSOLE CONFIG_DRM_FBDEV_EMULATION \
+                   CONFIG_TOUCHSCREEN_HIMAX_HX83102E CONFIG_BACKLIGHT_SGM_BL \
+                   CONFIG_REGULATOR_QPNP_LCDB; do
+            v=$("$K/scripts/config" --file "$K/.config" --state "$s")
+            echo "$s=$v"
+            [ "$v" = "y" ] || { echo "::error::$s is $v, expected y"; exit 1; }
+          done
+
+      - name: Build kernel Image
+        run: |
+          set -euo pipefail
+          K="${K}"
+          make -C "$K" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" Image
+          ls -lh "$K/arch/arm64/boot/Image"
+          file "$K/arch/arm64/boot/Image"
+
+      - name: Build hybrid DTB from this device's dtbo_a
+        run: |
+          set -euo pipefail
+          K="${K}"
+          mkdir -p out
+          python3 tools/dtbo_symbols.py stock/dtbo_a.img --json out/dtbo-symbols.json
+          python3 tools/mk_hybrid_dts.py \
+            --base kernel/dts/sm7225-lenovo-tb-j607f.dts \
+            --symbols out/dtbo-symbols.json \
+            --out out/board-hybrid.dts
+          # The board DTS uses cpp #include of dt-bindings + qcom dtsi, exactly
+          # like the kernel build system (scripts/Makefile.lib cmd_dtc).
+          CPPFLAGS="-nostdinc -undef -D__DTS__ -D__ASSEMBLY__ -x assembler-with-cpp"
+          cpp $CPPFLAGS \
+            -I "$K/include" \
+            -I "$K/scripts/dtc/include-prefixes" \
+            -I "$K/arch/arm64/boot/dts" \
+            -I "$K/arch/arm64/boot/dts/qcom" \
+            out/board-hybrid.dts -o out/board-hybrid.dts.pp
+          dtc -I dts -O dtb -o out/board.dtb out/board-hybrid.dts.pp
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+          b = Path('out/board.dtb').read_bytes()
+          assert b[:4] == b'\xd0\x0d\xfe\xed', 'not an FDT'
+          print(f'board.dtb: {len(b)} bytes, FDT totalsize={struct.unpack_from(">I", b, 4)[0]}')
+          assert struct.unpack_from('>I', b, 4)[0] == len(b)
+          PY
+
+      - name: Build minimal initramfs
+        run: bash ci/mkinitramfs.sh "$K" .cache/tbj607f out
+
+      - name: Pack, manifest and 31-point assertion
+        run: |
+          set -euo pipefail
+          K="${K}"
+          cp "$K/arch/arm64/boot/Image" out/Image
+          cp "$K/.config" out/.config
+          python3 tools/pack_boot_v2.py \
+            --ref stock/boot_a.img \
+            --kernel out/Image \
+            --ramdisk out/initramfs.cpio.gz \
+            --fdt out/board.dtb \
+            --append-cmdline "$APPEND_CMDLINE" \
+            --out out/boot.img
+          python3 tools/manifest.py \
+            --round "CI-${GITHUB_RUN_NUMBER}" \
+            --image out/boot.img \
+            --kernel out/Image \
+            --ramdisk out/initramfs.cpio.gz \
+            --fdt out/board.dtb \
+            --config out/.config \
+            --ref stock/boot_a.img \
+            --append-cmdline "$APPEND_CMDLINE" \
+            --change "CI rebuild from upstream linux-${KERNEL_VERSION}" \
+            --prediction "若屏上出现 fbcon 内核文本且 USB gadget 串口有 dmesg，则镜像可执行；若直接回 fastboot 则未执行" \
+            --out out/manifest.json | tee out/manifest.log
+          python3 tools/assert_img.py out/manifest.json | tee out/assert.log
+          echo "=== artifact checksums ==="
+          sha256sum out/boot.img out/Image out/board.dtb out/initramfs.cpio.gz out/.config out/manifest.json | tee out/SHA256SUMS
+
+      - name: Write build report
+        if: always()
+        run: |
+          {
+            echo "## TB-J607F boot.img build"
+            echo ""
+            echo "- Run: ${GITHUB_RUN_NUMBER} / ${GITHUB_SHA:0:8}"
+            echo "- Kernel: linux-${KERNEL_VERSION} (cdn.kernel.org)"
+            echo "- Stock inputs: draft release \`${STOCK_TAG}\`"
+            echo "- Append cmdline: \`${APPEND_CMDLINE}\`"
+            echo ""
+            if [ -f out/assert.log ]; then
+              echo '```'
+              tail -3 out/assert.log
+              echo '```'
+            fi
+            echo ""
+            echo "### 上机红线（本工作流不执行任何刷写）"
+            echo "- 原厂 \`dtbo_a\` 不动；不擦 \`persist\` / \`modemst\`"
+            echo "- 每次 \`fastboot boot\` 前换 ABL 会话（一会话只给一次）"
+            echo "- 回滚：\`fastboot flash boot_a <原厂 boot_a 备份>\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tbj607f-boot-${{ github.run_number }}
+          path: |
+            out/boot.img
+            out/Image
+            out/board.dtb
+            out/initramfs.cpio.gz
+            out/.config
+            out/manifest.json
+            out/manifest.log
+            out/assert.log
+            out/dtbo-symbols.json
+            out/SHA256SUMS
+          retention-days: 30
+          if-no-files-found: error

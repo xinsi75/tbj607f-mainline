@@ -1,0 +1,39 @@
+# Kernel config fragment for TB-J607F (baseline: arm64 defconfig of linux-7.3.9)
+# Applied with scripts/config + make olddefconfig by .github/workflows/build-boot-image.yml
+# See docs/BUILD.md for the authoritative list.
+
+# --- display / console (assert_img.py REQUIRED_KCONFIG) ---
+CONFIG_DRM=y
+CONFIG_DRM_SIMPLEDRM=y
+CONFIG_DRM_MSM=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_FB=y
+CONFIG_FB_SIMPLE=y
+
+# --- the three self-written drivers (sources in kernel/drivers/) ---
+CONFIG_TOUCHSCREEN_HIMAX_HX83102E=y
+CONFIG_BACKLIGHT_SGM_BL=y
+CONFIG_REGULATOR_QPNP_LCDB=y
+
+# --- storage / initramfs / gadget serial ---
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+CONFIG_UFSHCD=y
+CONFIG_UFSHCD_PLATFORM=y
+CONFIG_PHY_QCOM_UFS=y
+CONFIG_USB_GADGET=y
+CONFIG_USB_G_SERIAL=y
+CONFIG_U_SERIAL_CONSOLE=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_ACM=y
+CONFIG_USB_CONFIGFS_NCM=y
+
+# --- filesystems ---
+CONFIG_EXFAT_FS=y
+CONFIG_NTFS3_FS=y
+CONFIG_NLS_DEFAULT=utf8

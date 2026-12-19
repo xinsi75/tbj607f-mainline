@@ -1,0 +1,75 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Minimal initramfs /init for TB-J607F mainline bring-up.
+# First line is recorded by tools/manifest.py and checked by tools/assert_img.py,
+# so keep it printable and stable.
+#
+# Design rules (docs/BUILD.md, docs/HARDWARE.md):
+#   - rootfs is located via sysfs LUN mapping, never hardcoded /dev/sdX
+#   - gadget serial (ttyGS0) uses a cold-boot-safe agetty, not serial-getty@
+#   - firmware lives in initramfs because drivers probe before rootfs is mounted
+#   - if no usable rootfs exists, drop to a rescue shell instead of panicking
+
+BB=/bin/busybox
+LOG=/dev/kmsg
+
+say() { echo "$*" > /dev/console 2>/dev/null; echo "tbj607f-init: $*" > "$LOG" 2>/dev/null; }
+
+say "initramfs starting"
+
+mkdir -p /proc /sys /dev /tmp /run /newroot /lib/firmware
+mount -t proc     proc     /proc
+mount -t sysfs    sysfs    /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs    tmpfs    /tmp
+mount -t tmpfs    tmpfs    /run
+
+# Make kernel messages visible on the framebuffer console.
+echo 8 > /proc/sys/kernel/printk 2>/dev/null
+
+# Cold-boot-safe USB gadget serial console (fbcon remains the primary console).
+if [ -c /dev/ttyGS0 ]; then
+    "$BB" getty -L 115200 /dev/ttyGS0 vt100 &
+    say "getty started on /dev/ttyGS0"
+else
+    say "no /dev/ttyGS0 yet; console stays on /dev/console"
+fi
+
+# Venus / ath10k / GPU firmware, if supplied as stock/firmware.tar.gz in CI.
+# Files are already unpacked into /lib/firmware by ci/mkinitramfs.sh, so the
+# kernel's firmware_class can find them before the real rootfs is mounted.
+if [ -d /lib/firmware/qcom ]; then
+    say "firmware present in initramfs"
+fi
+
+# Locate a Linux rootfs through /sys/class/scsi_device/*/device/block/*.
+# UFS LUN4/LUN5 sdX letters swap between boots, so never hardcode a device name.
+ROOT=""
+for d in /sys/class/scsi_device/*/device/block/*; do
+    [ -d "$d" ] || continue
+    b=$("$BB" basename "$d")
+    say "LUN $d -> /dev/$b"
+    for sd in /sys/block/"$b"/"$b"*; do
+        [ -d "$sd" ] || continue
+        p=/dev/$("$BB" basename "$sd")
+        [ -b "$p" ] || continue
+        if mount -o ro "$p" /newroot 2>/dev/null; then
+            if [ -x /newroot/sbin/init ] || [ -x /newroot/init ]; then
+                ROOT=$p
+                break 2
+            fi
+            umount /newroot 2>/dev/null
+        fi
+    done
+done
+
+if [ -n "$ROOT" ]; then
+    say "switch_root to $ROOT"
+    umount /newroot 2>/dev/null
+    mount -o rw "$ROOT" /newroot || say "mount rw failed, keeping ro"
+    exec "$BB" switch_root /newroot /sbin/init
+fi
+
+say "NO ROOTFS FOUND - dropping to rescue shell on fbcon / ttyGS0"
+say "This boot.img is a bring-up image: kernel + DTB + initramfs only."
+exec "$BB" sh </dev/console >/dev/console 2>&1
